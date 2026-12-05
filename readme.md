@@ -292,9 +292,7 @@ youtube_bot/
 
 ---
 
-## Related Projects
 
-- [AI PR Reviewer](https://github.com/shreyas-kapse/ai_pr_reviewer) — Multi-agent LangGraph pipeline for automated GitHub pull request reviews
 
 ---
 
