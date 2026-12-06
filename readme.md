@@ -1,6 +1,6 @@
 # YouTube RAG Bot — AI-Powered YouTube Video Q&A using RAG, Hybrid Search & LLMs
 
-> Ask any question about a YouTube video and get **timestamp-grounded answers** in seconds — powered by Retrieval-Augmented Generation (RAG), hybrid BM25 + semantic search, cross-encoder reranking, and local LLMs via Ollama.
+> Chat with a YouTube video's English transcript and get answers linked to the relevant moments. The project combines semantic retrieval, BM25 keyword search, cross-encoder reranking, and Ollama or Google Gemini.
 
 [![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Backend-green?logo=fastapi)](https://fastapi.tiangolo.com)
@@ -15,9 +15,9 @@
 
 ## What Is YouTube RAG Bot?
 
-**YouTube RAG Bot** is a production-grade RAG system that turns any YouTube video into an interactive knowledge base. Point it at a video, and you can ask natural language questions and get precise, timestamped answers grounded in what was actually said — not hallucinated.
+**YouTube RAG Bot** turns the English transcript of a YouTube video into an interactive knowledge base. Ask natural-language questions and get answers grounded in what the speaker said, with timestamps linked to relevant parts of the transcript.
 
-It ships with a **Chrome Extension** that embeds directly into the YouTube UI so you can chat with a video while watching it, with clickable timestamps that jump you to the exact moment in the video.
+It includes **TubeTalk**, a Chrome Extension popup for chatting about the video while you watch. Each answer includes a timestamp and a button to jump to that part of the video.
 
 ---
 
@@ -26,10 +26,11 @@ It ships with a **Chrome Extension** that embeds directly into the YouTube UI so
 - **Hybrid retrieval** — combines dense vector search (`intfloat/e5-base-v2`) with BM25 keyword search, then merges and deduplicates results for higher recall than either approach alone
 - **Query rewriting + expansion** — LLM rewrites and expands the user's query into multiple variants before retrieval, catching relevant content the original phrasing would miss
 - **Cross-encoder reranking** — `cross-encoder/ms-marco-MiniLM-L-6-v2` rescores all retrieved chunks for precision, reducing noisy context passed to the LLM
-- **Timestamp-grounded answers** — every sentence in the response is tied to a `MM:SS` timestamp from the original video, making answers verifiable and the video navigable
-- **Chrome Extension** — chat with any YouTube video directly from the browser; automatic video ID detection, per-video chat history, clickable jump-to-timestamp buttons
-- **Local LLM inference** — runs fully on-device with Ollama (Phi3); no API keys needed, no data sent to the cloud, zero cost per query
-- **Multi-LLM support** — switch to Google Gemini with one line in the config for higher answer quality
+- **Transcript-grounded timestamps** — answer sentences are matched back to relevant transcript chunks, and timestamps are assigned from those chunks rather than trusted from generated text
+- **Chrome Extension** — a dark-themed chat popup with video readiness status, suggested questions, per-video chat history, and clickable jump-to-timestamp buttons
+- **Short transcript chunks** — 40-word windows keep timestamps more precise; older indexed videos are automatically re-embedded when processed
+- **Local LLM inference** — uses Ollama (Phi-3) by default; no model API key is needed for generation
+- **Multi-LLM support** — optionally switch generation to Google Gemini with environment variables
 - **RAGAS evaluation** — pipeline benchmarked on Faithfulness (0.75) and Answer Relevancy (0.71) using a custom evaluation dataset
 - **LangSmith observability** — full trace visibility for every retrieval and generation step; latency, token counts, and prompt inspection out of the box
 
@@ -109,17 +110,24 @@ Timestamp-Grounded JSON Response
 
 ### 1. Clone and install
 
-```bash
-git clone https://github.com/shreyas-kapse/youtube_bot.git
-cd youtube_bot
-pip install -r requirements.txt
+```powershell
+git clone https://github.com/yogeswar-reddy01/youtube_video_eval_bot.git
+cd youtube_video_eval_bot
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+Activate the environment in PowerShell with `.\.venv\Scripts\Activate.ps1` if you prefer, or use `.venv\Scripts\python.exe` for commands below.
 
 ### 2. Start Qdrant
 
-```bash
-docker run -p 6333:6333 qdrant/qdrant
+Run this only if Qdrant is not already running. A named container makes it easy to start again without creating a second container that conflicts on port `6333`.
+
+```powershell
+docker run -d --name youtube-rag-qdrant -p 6333:6333 -p 6334:6334 qdrant/qdrant
 ```
+
+If the named container already exists but is stopped, start it with `docker start youtube-rag-qdrant`. Check whether it is running with `docker ps`; do not launch a second container on an occupied port.
 
 ### 3. Pull Ollama models
 
@@ -128,25 +136,31 @@ ollama pull phi3
 ollama pull nomic-embed-text
 ```
 
+Ollama should be running locally. The embedding model is downloaded from Hugging Face when the app first loads.
+
 ### 4. Configure environment
 
-Create a `.env` file:
+Ollama is the default LLM provider, so no `.env` file or API key is required for local generation. To use Gemini instead, create a `.env` file:
 
 ```env
-# Optional: switch from the default local Ollama model to Gemini
 LLM_PROVIDER=gemini
 GOOGLE_API_KEY=your_google_api_key
+```
 
-# Optional: LangSmith tracing
+To enable LangSmith tracing, also add:
+
+```env
 LANGCHAIN_API_KEY=your_langsmith_key
 LANGCHAIN_PROJECT=youtube-rag-bot
 ```
 
 ### 5. Start the server
 
-```bash
-uvicorn main:app --reload
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+Open the API at <http://127.0.0.1:8000> or the interactive Swagger page at <http://127.0.0.1:8000/docs>. Keep this terminal open while using the extension. If port `8000` is already occupied, use the existing server rather than starting another copy.
 
 ---
 
@@ -158,7 +172,9 @@ uvicorn main:app --reload
 GET /process?video_id=VIDEO_ID
 ```
 
-Extracts the transcript, generates embeddings, and stores vectors in Qdrant. Run this once per video before asking questions.
+Extracts the English transcript, creates 40-word timestamped chunks, generates embeddings, and stores vectors in Qdrant. Run this once per video before asking questions. Processing an older index automatically rebuilds that video's chunks using the current chunk format.
+
+The video must have English captions available. If captions are disabled or unavailable, the endpoint returns a clear error instead of indexing the video.
 
 ### Ask a Question
 
@@ -166,7 +182,7 @@ Extracts the transcript, generates embeddings, and stores vectors in Qdrant. Run
 GET /ask?query=YOUR_QUESTION&video_id=VIDEO_ID
 ```
 
-Runs the full RAG pipeline — query rewriting, hybrid retrieval, reranking, LLM generation — and returns a timestamped answer.
+Runs query rewriting, retrieval, BM25 ranking, cross-encoder reranking, and LLM generation. The API returns answer segments with timestamps assigned from their matching transcript chunks.
 
 **Example response:**
 
@@ -189,22 +205,36 @@ Runs the full RAG pipeline — query rewriting, hybrid retrieval, reranking, LLM
 
 ## Chrome Extension
 
-The extension embeds a chat sidebar directly into YouTube.
+The extension opens a chat popup from the Chrome toolbar; answers appear in that popup, not as an overlay on the video.
 
 **Setup:**
 
 1. Open Chrome → `chrome://extensions`
 2. Enable **Developer mode**
 3. Click **Load unpacked** → select the `youtube-qa-extension/` folder
-4. Open a YouTube video and click the extension icon to open the chat popup
-5. Wait for the popup to say the video is ready, enter a question, and click **Send**; the answer appears in that popup
+4. Open a YouTube video and click the extension icon to open the **TubeTalk** popup
+5. Wait for the **Video ready** status, then choose a suggested prompt or type a question and press **Enter** or click **Ask**
+6. Read the transcript-grounded answer and click **Jump** to seek to its timestamp
 
-Videos must have English captions available. If captions are disabled or unavailable, the popup displays that reason.
+The backend must be running at `http://127.0.0.1:8000`. The extension requires a YouTube watch page (or `youtu.be` link) and a video with English captions. The popup displays a helpful error if the backend is unreachable or captions are unavailable.
 
 **Features:**
-- Auto-detects the current video ID from the URLx
-- Chat history preserved per video
-- Each answer sentence has a **Jump to timestamp** button that seeks the video to that moment
+- Automatically detects the current video's ID
+- Keeps chat history separately for each video
+- Provides prompt suggestions for summaries, key takeaways, real-world application, problems and solutions, and important moments
+- Adds a clickable timestamp and jump button to each answer segment
+
+After editing the extension files, return to `chrome://extensions` and click **Reload** on TubeTalk to load the changes.
+
+**Example questions:**
+
+- “Give me a quick summary of this video.”
+- “What are the key takeaways I can apply in real life?”
+- “What problem is discussed, and what solution is suggested?”
+- “What are the most important moments and their timestamps?”
+- “What does the speaker say about `<topic>`?”
+
+Answers are based on transcript text only; the assistant does not analyze visual scenes. Ask about what is said in the video, and verify important answers against the linked timestamp.
 
 ---
 
@@ -224,7 +254,7 @@ This multi-stage pipeline consistently outperforms single-query vector search on
 
 ### Chunking
 
-Transcripts are chunked into 40-word windows with `start_time` and `end_time` metadata preserved on every chunk. Each answer sentence is matched back to its most relevant transcript chunk, and its timestamp is assigned from that chunk rather than trusting a timestamp generated by the LLM.
+Transcripts are chunked into 40-word windows with `start_time`, `end_time`, and a chunk-format version preserved as metadata. Existing videos are re-indexed when their stored chunk version is outdated. Each generated answer sentence is matched to its most relevant retrieved transcript chunk, and its timestamp is assigned from that chunk rather than trusting a timestamp generated by the LLM. Timestamps therefore identify the start of the best-matching chunk; they are not guaranteed to identify the exact word or frame.
 
 ---
 
@@ -241,9 +271,9 @@ The pipeline was benchmarked using RAGAS on a custom evaluation dataset.
 
 To run the evaluation yourself:
 
-```bash
-pip install -r requirements-evaluation.txt
-python evaluation/run_ragas.py
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-evaluation.txt
+.\.venv\Scripts\python.exe evaluation/run_ragas.py
 ```
 
 Results are saved to `evaluation/ragas_results.json`.
@@ -273,8 +303,9 @@ youtube_bot/
 │   └── ragas_results.json         # Benchmark results
 ├── youtube-qa-extension/
 │   ├── manifest.json              # Chrome Extension Manifest V3
-│   ├── popup.html                 # Chat UI
+│   ├── popup.html                 # TubeTalk chat popup UI
 │   └── popup.js                   # Extension logic
+├── tests/                         # Focused transcript and RAG tests
 └── utils/
     └── logger.py
 ```

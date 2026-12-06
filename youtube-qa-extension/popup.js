@@ -3,7 +3,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     const apiBaseUrl = "http://127.0.0.1:8000";
     const chat = document.getElementById("chat");
     const input = document.getElementById("query");
+    const form = document.getElementById("inputArea");
     const btn = document.getElementById("askBtn");
+    const status = document.getElementById("video-status");
+    const statusText = document.getElementById("status-text");
+    const videoTitle = document.getElementById("video-title");
+
+    function setStatus(state, text) {
+        status.dataset.state = state;
+        statusText.textContent = text;
+    }
 
     function addMessage(text, sender) {
         const div = document.createElement("div");
@@ -22,7 +31,8 @@ document.addEventListener("DOMContentLoaded", async () => {
             const sentence = document.createElement("p");
             sentence.textContent = seg.sentence;
 
-            const timestamp = document.createElement("small");
+            const timestamp = document.createElement("span");
+            timestamp.className = "answer-time";
             timestamp.textContent = `⏱ ${seg.timestamp}`;
 
             const parts = String(seg.timestamp || "0:0").split(":").map(Number);
@@ -49,11 +59,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     async function getCurrentVideoId() {
         const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        const url = tabs[0].url;
+        const url = tabs[0] && tabs[0].url;
+        if (!url) return null;
 
-        if (!url.includes("youtube.com/watch")) return null;
+        if (!url.includes("youtube.com/watch") && !url.includes("youtu.be/")) return null;
 
-        return new URL(url).searchParams.get("v");
+        const parsedUrl = new URL(url);
+        return parsedUrl.searchParams.get("v") || parsedUrl.pathname.split("/").filter(Boolean)[0] || null;
     }
 
     async function saveMessage(videoId, message) {
@@ -85,7 +97,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     const videoId = await getCurrentVideoId();
 
     if (videoId) {
+        videoTitle.textContent = `Video · ${videoId}`;
         await loadChat(videoId);
+        setStatus("loading", "Preparing");
         try {
             const response = await fetch(
                 `${apiBaseUrl}/process?video_id=${encodeURIComponent(videoId)}`,
@@ -97,18 +111,28 @@ document.addEventListener("DOMContentLoaded", async () => {
                 const error = await response.json();
                 throw new Error(error.detail || `HTTP ${response.status}`);
             }
-            addMessage("Video is ready. Ask a question.", "bot");
+            setStatus("ready", "Video ready");
         } catch (err) {
             console.error("Process API failed", err);
+            setStatus("error", "Unavailable");
             addMessage(`Could not prepare this video: ${err.message}`, "bot");
         }
     } else {
+        setStatus("error", "No video");
         addMessage("Open a YouTube video, then open this extension.", "bot");
     }
 
-    btn.addEventListener("click", async () => {
+    document.querySelectorAll(".prompt-chip").forEach(chip => {
+        chip.addEventListener("click", () => {
+            input.value = chip.dataset.prompt;
+            input.focus();
+        });
+    });
+
+    form.addEventListener("submit", async event => {
+        event.preventDefault();
         const query = input.value.trim();
-        if (!query) return;
+        if (!query || btn.disabled) return;
 
         const videoId = await getCurrentVideoId();
 
@@ -117,12 +141,17 @@ document.addEventListener("DOMContentLoaded", async () => {
             return;
         }
 
+        btn.disabled = true;
         addMessage(query, "user");
 
-        await saveMessage(videoId, {
-            type: "user",
-            text: query
-        });
+        try {
+            await saveMessage(videoId, {
+                type: "user",
+                text: query
+            });
+        } catch (err) {
+            console.error("Could not save chat history", err);
+        }
 
         input.value = "";
 
@@ -157,7 +186,7 @@ document.addEventListener("DOMContentLoaded", async () => {
                 });
 
             } else {
-                addMessage("No results found", "bot");
+                addMessage("I couldn't find that in this video's transcript. Try asking about a specific topic or moment.", "bot");
             }
 
         } catch (err) {
@@ -166,6 +195,9 @@ document.addEventListener("DOMContentLoaded", async () => {
             }
             addMessage(`Could not get an answer: ${err.message}`, "bot");
             console.error(err);
+        } finally {
+            btn.disabled = false;
+            input.focus();
         }
     });
 
